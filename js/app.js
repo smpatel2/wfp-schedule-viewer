@@ -216,6 +216,17 @@ function app() {
         // --- Edit provenance ---
         signedInEmail: '',   // captured from Firebase Auth user in onAuthChanged
 
+        // --- Account verification (restored/new Firebase session) ---
+        // A failed roster or role lookup (network hiccup) must never sign the
+        // user out: keep the session, show authVerifyError with a Retry.
+        doctorsLoaded: false,
+        authVerifying: false,
+        authVerifyError: '',
+        _pendingAuthUser: null,
+        // Bumped on every auth change. Compare numbers, not user objects:
+        // Alpine returns a reactive proxy, so stored objects never === raw.
+        _authSeq: 0,
+
         // --- Permanent Schedule History (admin only) ---
         historyModalVisible: false,
         historyLoading: false,
@@ -227,6 +238,9 @@ function app() {
 
         // --- Holidays Modal ---
         holidaysModalVisible: false,
+        holidaysLoading: false,
+        holidaysError: '',
+        holidayRows: [],
 
         // --- Shared Promise Modal (disambiguation + edit warnings) ---
         modalVisible: false,
@@ -259,17 +273,19 @@ function app() {
             }
 
             try {
-                const docs = await window.db.getDoctors();
-                this.doctors = docs;
-                this.doctorEmailMap = Object.fromEntries(docs.map(d => [d.name, d.email]));
-                this._buildDoctorColorMap(docs);
+                await this._loadDoctors();
             } catch (e) {
+                // Not fatal: the auth handler retries before deciding anything.
                 console.error("[Schedule] Failed to load doctors:", e);
             }
 
             const alpine = this;
             window.db.onAuthChanged(async (user) => {
                 if (!user) {
+                    alpine._authSeq++;
+                    alpine._pendingAuthUser = null;
+                    alpine.authVerifyError = '';
+                    alpine.authVerifying = false;
                     // Teardown live listener and edit state on sign-out
                     if (alpine._metaUnsub) { alpine._metaUnsub(); alpine._metaUnsub = null; }
                     if (alpine._backupUnsub) { alpine._backupUnsub(); alpine._backupUnsub = null; }
@@ -300,47 +316,118 @@ function app() {
                     alpine.historyError = '';
                     alpine.changesExporting = false;
                     alpine.holidaysModalVisible = false;
+                    alpine.holidayRows = [];
                     document.body.classList.remove('edit-mode');
                     sessionStorage.removeItem('schedule_viewer_doctor');
                     return;
                 }
 
-                const email = user.email.toLowerCase();
-                alpine.signedInEmail = user.email;   // for the edit-provenance stamp
-                const doctorEntry = alpine.doctors.find(d => d.email.toLowerCase() === email);
-                const staffFlag = await window.db.isStaff(email);
-                const adminFlag = await window.db.isAdmin(email);
-
-                if (staffFlag) {
-                    // Shared office staff account — read-only, depersonalized
-                    alpine.staffMode = true;
-                    alpine.adminMode = false;
-                    alpine.doctorName = '';
-                    alpine.authenticated = true;
-                    await alpine.loadStaffView();
-                } else if (adminFlag && !doctorEntry) {
-                    // Admin-only account — no today cards, no My Calls, just edit calendar
-                    alpine.staffMode = false;
-                    alpine.adminMode = true;
-                    alpine.doctorName = '';
-                    alpine.authenticated = true;
-                    await alpine.loadAdminView();
-                } else if (doctorEntry) {
-                    // Normal doctor account
-                    alpine.staffMode = false;
-                    alpine.adminMode = false;
-                    alpine.doctorName = doctorEntry.name;
-                    alpine.authenticated = true;
-                    sessionStorage.setItem('schedule_viewer_doctor', doctorEntry.name);
-                    alpine.loadTodayData().then(() => {
-                        setTimeout(() => alpine.loadScheduleAndInitCalendar(), 0);
-                    });
-                } else {
-                    // Email not in /staff, /admins, or /doctors — reject
-                    await window.db.signOut();
-                    alpine.loginError = 'Account not recognized. Contact the administrator.';
-                }
+                await alpine._resolveSignedInUser(user);
             });
+        },
+
+        // --- Doctors roster ---
+        async _loadDoctors() {
+            const docs = await window.db.getDoctors();
+            this.doctors = docs;
+            this.doctorEmailMap = Object.fromEntries(docs.map(d => [d.name, d.email]));
+            this._buildDoctorColorMap(docs);
+            this.doctorsLoaded = true;
+        },
+
+        /**
+         * Run fn, retrying transient failures with a short backoff
+         * (0.5 s, then 1.5 s). Rethrows the last error.
+         */
+        async _withRetry(fn, delays = [500, 1500]) {
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    return await fn();
+                } catch (e) {
+                    if (attempt >= delays.length) throw e;
+                    await new Promise(r => setTimeout(r, delays[attempt]));
+                }
+            }
+        },
+
+        /**
+         * Decide the role of a signed-in Firebase user (new sign-in or a
+         * persisted session restored on page load). Sign out ONLY when the
+         * roster, staff and admin lookups all succeeded and none matched; a
+         * failed lookup keeps the session and offers Retry instead.
+         */
+        async _resolveSignedInUser(user) {
+            const alpine = this;
+            const seq = ++alpine._authSeq;
+            alpine._pendingAuthUser = user;
+            alpine.authVerifying = true;
+            const email = user.email.toLowerCase();
+            alpine.signedInEmail = user.email;   // for the edit-provenance stamp
+
+            let doctorEntry, staffFlag, adminFlag;
+            try {
+                if (!alpine.doctorsLoaded) {
+                    await alpine._withRetry(() => alpine._loadDoctors());
+                }
+                doctorEntry = alpine.doctors.find(d => d.email.toLowerCase() === email);
+                staffFlag = await alpine._withRetry(() => window.db.isStaff(email));
+                adminFlag = await alpine._withRetry(() => window.db.isAdmin(email));
+            } catch (e) {
+                if (seq !== alpine._authSeq) return;   // superseded
+                console.error("[Schedule] Could not verify signed-in account:", e);
+                alpine.authVerifying = false;
+                alpine.authVerifyError = "Couldn't verify your account. "
+                    + 'Check your connection, then tap Retry.';
+                return;
+            }
+            if (seq !== alpine._authSeq) return;   // superseded
+            alpine._pendingAuthUser = null;
+            alpine.authVerifying = false;
+            alpine.authVerifyError = '';
+
+            if (staffFlag) {
+                // Shared office staff account — read-only, depersonalized
+                alpine.staffMode = true;
+                alpine.adminMode = false;
+                alpine.doctorName = '';
+                alpine.authenticated = true;
+                await alpine.loadStaffView();
+            } else if (adminFlag && !doctorEntry) {
+                // Admin-only account — no today cards, no My Calls, just edit calendar
+                alpine.staffMode = false;
+                alpine.adminMode = true;
+                alpine.doctorName = '';
+                alpine.authenticated = true;
+                await alpine.loadAdminView();
+            } else if (doctorEntry) {
+                // Normal doctor account
+                alpine.staffMode = false;
+                alpine.adminMode = false;
+                alpine.doctorName = doctorEntry.name;
+                alpine.authenticated = true;
+                sessionStorage.setItem('schedule_viewer_doctor', doctorEntry.name);
+                alpine.loadTodayData().then(() => {
+                    setTimeout(() => alpine.loadScheduleAndInitCalendar(), 0);
+                });
+            } else {
+                // Every lookup succeeded and the email is not in /staff,
+                // /admins, or /doctors — reject.
+                await window.db.signOut();
+                alpine.loginError = 'Account not recognized. Contact the administrator.';
+            }
+        },
+
+        async retryAuthVerify() {
+            if (this._pendingAuthUser) {
+                await this._resolveSignedInUser(this._pendingAuthUser);
+            }
+        },
+
+        async abandonAuthVerify() {
+            this._authSeq++;
+            this._pendingAuthUser = null;
+            this.authVerifyError = '';
+            await window.db.signOut();
         },
 
         // --- Doctor Color Map ---
@@ -1977,69 +2064,47 @@ function app() {
         },
 
         // --- Holidays Modal ---
-        openHolidaysModal() {
+        async openHolidaysModal() {
             this.holidaysModalVisible = true;
+            await this.loadHolidayRows();
         },
 
         closeHolidaysModal() {
             this.holidaysModalVisible = false;
         },
 
-        // Group consecutive same-holiday/same-doctor scheduleData entries into
-        // one row per holiday block (e.g. Memorial Day's Sat/Sun/Mon coverage
-        // collapses to a single row). Thanksgiving A and B stay separate
-        // because their holiday text differs.
-        get holidayList() {
-            const entries = Object.entries(this.scheduleData)
-                .filter(([_, e]) => e && e.holiday)
-                .sort((a, b) => a[0].localeCompare(b[0]));
-            if (entries.length === 0) return [];
-
-            const groups = [];
-            let cur = null;
-            for (const [dateStr, entry] of entries) {
-                const doc = entry.callDoctor || '';
-                const sameGroup = cur
-                    && cur.holiday === entry.holiday
-                    && cur.doctor === doc
-                    && this._isNextDay(cur.lastDate, dateStr);
-                if (sameGroup) {
-                    cur.lastDate = dateStr;
-                } else {
-                    cur = {
-                        holiday: entry.holiday,
-                        doctor: doc,
-                        firstDate: dateStr,
-                        lastDate: dateStr,
-                    };
-                    groups.push(cur);
-                }
+        // The calendar only hydrates from the 1st of the current month, so
+        // the modal reads the WHOLE live period itself (usually served from
+        // the Firestore cache) and expands each labeled holiday date into the
+        // days its doctor covers (js/holiday-helpers.mjs).
+        async loadHolidayRows() {
+            this.holidaysError = '';
+            const meta = this.scheduleMeta;
+            if (!meta || !meta.startDate || !meta.endDate) {
+                this.holidayRows = [];
+                return;
             }
-
-            const today = this.mockMode ? '2026-07-01' : getClinicToday();
-            return groups.map((g, idx) => ({
-                key: g.firstDate + '_' + idx,
-                name: g.holiday,
-                doctor: g.doctor,
-                doctorLabel: g.doctor ? 'Dr. ' + g.doctor : 'Unassigned',
-                dateLabel: this._formatHolidayRange(g.firstDate, g.lastDate),
-                isMine: !!this.doctorName && g.doctor === this.doctorName,
-                isPast: g.lastDate < today,
-            }));
+            this.holidaysLoading = true;
+            try {
+                const [entries, { buildHolidayRows }] = await Promise.all([
+                    window.db.getScheduleRange(meta.startDate, meta.endDate),
+                    import('./holiday-helpers.mjs?v=1'),
+                ]);
+                this.holidayRows = buildHolidayRows(entries, {
+                    today: this.mockMode ? '2026-07-01' : getClinicToday(),
+                    doctorName: this.doctorName,
+                });
+            } catch (e) {
+                console.error('[Holidays] Failed to load holidays:', e);
+                this.holidaysError = 'Could not load holidays. '
+                    + 'Check your connection and try again.';
+            } finally {
+                this.holidaysLoading = false;
+            }
         },
 
-        _isNextDay(prevDate, nextDate) {
-            const p = new Date(prevDate + 'T12:00:00');
-            p.setDate(p.getDate() + 1);
-            return toISO(p) === nextDate;
-        },
-
-        _formatHolidayRange(firstDate, lastDate) {
-            const opts = { weekday: 'short', month: 'short', day: 'numeric' };
-            const first = new Date(firstDate + 'T12:00:00').toLocaleDateString('en-US', opts);
-            if (firstDate === lastDate) return first;
-            const last = new Date(lastDate + 'T12:00:00').toLocaleDateString('en-US', opts);
-            return first + ' – ' + last;
+        get holidayList() {
+            return this.holidayRows;
         },
 
         // --- Helpers ---

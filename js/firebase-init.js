@@ -150,11 +150,43 @@ function generateMockSchedule() {
         current.setDate(current.getDate() + 1);
     }
 
+    // Holiday weekends are one call block, as in a real published schedule:
+    // Saturday July 4 locks Fri Jul 3 - Sun Jul 5 to the July 4 doctor.
+    const july4Doctor = schedule['2026-07-04'].callDoctor;
+    schedule['2026-07-03'].callDoctor = july4Doctor;
+    schedule['2026-07-05'].callDoctor = july4Doctor;
+
     return schedule;
+}
+
+/**
+ * Opt-in mock fault injection for previewing network-failure paths, e.g.
+ * ?mock=true&mockFail=doctors:2,roles:1 makes the first two getDoctors()
+ * calls and the first isStaff()/isAdmin() call fail with a transient
+ * 'unavailable' error, like a brief network hiccup against Firestore.
+ */
+function readMockFaults() {
+    const faults = { doctors: 0, roles: 0 };
+    try {
+        const spec = new URLSearchParams(globalThis.location?.search || '')
+            .get('mockFail') || '';
+        for (const part of spec.split(',')) {
+            const [name, count] = part.split(':');
+            if (name in faults) faults[name] = Math.max(0, Number(count) || 1);
+        }
+    } catch (_) { /* no location (Node tests) */ }
+    return faults;
+}
+
+function mockTransientError() {
+    const error = new Error('Mock transient network failure');
+    error.code = 'unavailable';
+    return error;
 }
 
 function createMockDb() {
     console.warn("[Schedule] Firebase not configured — running in mock mode");
+    const _faults = readMockFaults();
 
     let _mockUser = null;
     let _authCallbacks = [];
@@ -326,6 +358,7 @@ function createMockDb() {
         // so preview works without seeding a real /admins doc.
         async isAdmin(email) {
             if (!email) return false;
+            if (_faults.roles > 0) { _faults.roles--; throw mockTransientError(); }
             return email.toLowerCase().includes('admin');
         },
 
@@ -334,6 +367,7 @@ function createMockDb() {
         // mirroring how the real isStaff checks for an exact /staff doc.
         async isStaff(email) {
             if (!email) return false;
+            if (_faults.roles > 0) { _faults.roles--; throw mockTransientError(); }
             return email.toLowerCase() === MOCK_STAFF_EMAIL;
         },
 
@@ -416,6 +450,7 @@ function createMockDb() {
 
         // --- Firestore ---
         async getDoctors() {
+            if (_faults.doctors > 0) { _faults.doctors--; throw mockTransientError(); }
             return MOCK_DOCTORS.map(d => ({ name: d.name, email: d.email, order: d.order }));
         },
 
@@ -493,6 +528,16 @@ function createMockDb() {
 
 function createFirestoreDb(db, auth) {
     let lastBackupId = null;
+    async function roleDocExists(collectionName, email) {
+        try {
+            const { doc, getDoc } = await fs();
+            const snap = await getDoc(doc(db, collectionName, email.toLowerCase()));
+            return snap.exists();
+        } catch (e) {
+            if (e?.code === 'permission-denied') return false;
+            throw e;
+        }
+    }
     async function decorateWithBackups(entries) {
         try {
             const { doc, getDoc } = await fs();
@@ -666,30 +711,20 @@ function createFirestoreDb(db, auth) {
         // --- Admin ---
         // Reads /admins/{email} doc — exists means admin.
         // Each user can only read their own doc (per security rules).
+        // Only permission-denied means "not admin"; any other error (e.g. a
+        // network hiccup) is thrown so the caller can retry instead of
+        // treating a signed-in user as unrecognized and signing them out.
         async isAdmin(email) {
             if (!email) return false;
-            try {
-                const { doc, getDoc } = await fs();
-                const snap = await getDoc(doc(db, 'admins', email.toLowerCase()));
-                return snap.exists();
-            } catch (e) {
-                // permission-denied means not admin (or not authenticated yet)
-                return false;
-            }
+            return roleDocExists('admins', email);
         },
 
         // --- Staff ---
-        // Reads /staff/{email} doc — exists means staff.
-        // Each user can only read their own doc (per security rules).
+        // Reads /staff/{email} doc — exists means staff. Same error contract
+        // as isAdmin.
         async isStaff(email) {
             if (!email) return false;
-            try {
-                const { doc, getDoc } = await fs();
-                const snap = await getDoc(doc(db, 'staff', email.toLowerCase()));
-                return snap.exists();
-            } catch (e) {
-                return false;
-            }
+            return roleDocExists('staff', email);
         },
 
         // --- Live Listener ---

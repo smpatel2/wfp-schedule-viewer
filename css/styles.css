@@ -237,6 +237,18 @@ body {
     margin-top: 0.25rem;
 }
 
+/* Saved session could not be verified (network) — Retry, keep session */
+.auth-verifying {
+    font-size: 0.875rem;
+    color: var(--text-muted);
+    padding: 1rem 0.5rem;
+    text-align: center;
+}
+
+.auth-verify-notice .link-button {
+    margin: 0.75rem 0 0;
+}
+
 /* ============================================
    HEADER
    ============================================ */
@@ -1504,8 +1516,9 @@ body.edit-mode .fc-daygrid-day {
     font-size: 0.875rem;
     font-weight: 700;
     color: var(--sky);
-    white-space: nowrap;
-    flex: 0 0 auto;
+    flex: 0 1 auto;
+    max-width: 60%;
+    text-align: right;   /* a block split by a swap wraps: "Dr. A (Fri–Sat) · Dr. B (Sun)" */
 }
 
 .holidays-empty {

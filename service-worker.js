@@ -5,7 +5,7 @@
  * Schedule data caching is handled by Firestore's persistentLocalCache.
  */
 
-const CACHE_NAME = 'wfp-schedule-v17';
+const CACHE_NAME = 'wfp-schedule-v18';
 
 const APP_SHELL = [
     '/',
@@ -18,6 +18,7 @@ const APP_SHELL = [
     '/js/ics.js',
     '/js/backup-helpers.mjs',
     '/js/clinic-helpers.mjs',
+    '/js/holiday-helpers.mjs',
     '/js/xlsx-builder.mjs',
     '/firebase-config.js',
     '/manifest.json',

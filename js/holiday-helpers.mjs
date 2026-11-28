@@ -1,0 +1,149 @@
+/**
+ * Holiday call blocks for the Holidays modal (pure module, no DOM/Firebase).
+ *
+ * Firestore labels only a holiday's own date (/schedule/{date}.holiday), but
+ * the doctor assigned to a holiday covers a block of days. The covered-day
+ * rules mirror helpers.get_holiday_covered_dates() in the Python scheduler —
+ * change both together:
+ *   - Memorial Day / Labor Day: Friday through the Monday holiday.
+ *   - Thanksgiving A (Thu) / B (Sat): that day and the next.
+ *   - New Year's Day / Independence Day / Christmas Day on Fri, Sat or Sun:
+ *     the whole Fri-Sun weekend; on a weekday, the day itself.
+ *   - Anything else: the day itself.
+ */
+
+const FULL_WEEKEND_HOLIDAYS = [
+    "New Year's Day", 'Independence Day', 'Christmas Day',
+];
+
+function addDaysISO(iso, days) {
+    const date = new Date(`${iso}T12:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + days);
+    return date.toISOString().slice(0, 10);
+}
+
+function weekdayISO(iso) {
+    return new Date(`${iso}T12:00:00Z`).getUTCDay();   // 0 = Sun .. 6 = Sat
+}
+
+function formatDay(iso, options) {
+    return new Date(`${iso}T12:00:00Z`).toLocaleDateString(
+        'en-US', { ...options, timeZone: 'UTC' });
+}
+
+/** Calendar dates (ISO) covered by the call assignment for one holiday. */
+export function holidayCoveredDates(name, dateISO) {
+    const label = String(name || '');
+    if (label === 'Memorial Day' || label === 'Labor Day') {
+        return [-3, -2, -1, 0].map((offset) => addDaysISO(dateISO, offset));
+    }
+    if (label === 'Thanksgiving A' || label === 'Thanksgiving B') {
+        return [dateISO, addDaysISO(dateISO, 1)];
+    }
+    if (FULL_WEEKEND_HOLIDAYS.some((h) => label.includes(h))) {
+        const dow = weekdayISO(dateISO);
+        if (dow === 5 || dow === 6 || dow === 0) {
+            const friday = addDaysISO(dateISO, dow === 5 ? 0 : dow === 6 ? -1 : -2);
+            return [friday, addDaysISO(friday, 1), addDaysISO(friday, 2)];
+        }
+    }
+    return [dateISO];
+}
+
+/** "Fri, Dec 25" or "Fri, Dec 25 – Sun, Dec 27". */
+export function formatHolidayRange(firstISO, lastISO) {
+    const opts = { weekday: 'short', month: 'short', day: 'numeric' };
+    const first = formatDay(firstISO, opts);
+    return firstISO === lastISO ? first : `${first} – ${formatDay(lastISO, opts)}`;
+}
+
+function runDays(run) {
+    const opts = { weekday: 'short' };
+    const first = formatDay(run.first, opts);
+    return run.first === run.last ? first : `${first}–${formatDay(run.last, opts)}`;
+}
+
+/**
+ * One modal row per holiday in the published period.
+ *
+ * @param {Array<object>} entries Schedule docs for the WHOLE live period
+ *     ({date, holiday, callDoctor, ...}). Covered days outside it are
+ *     dropped (e.g. a block that straddles the period boundary).
+ * @param {{today?: string, doctorName?: string}} options
+ * @returns {Array<object>} rows: {key, name, firstDate, lastDate, dateLabel,
+ *     doctors, doctorLabel, isMine, isPast}
+ */
+export function buildHolidayRows(entries, { today = '', doctorName = '' } = {}) {
+    const byDate = new Map();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        if (entry && typeof entry.date === 'string') byDate.set(entry.date, entry);
+    }
+    const labeled = [...byDate.values()]
+        .filter((entry) => entry.holiday)
+        .sort((a, b) => a.date.localeCompare(b.date));
+
+    // Group consecutive days carrying the same label. Current schedules label
+    // only the holiday itself (one-day groups); older ones may label every
+    // covered day. Use the day whose rule-based block contains the whole
+    // group as the holiday date, falling back to the group itself.
+    const groups = [];
+    for (const entry of labeled) {
+        const name = String(entry.holiday).trim();
+        const last = groups[groups.length - 1];
+        if (last && last.name === name
+                && addDaysISO(last.dates[last.dates.length - 1], 1) === entry.date) {
+            last.dates.push(entry.date);
+        } else {
+            groups.push({ name, dates: [entry.date] });
+        }
+    }
+
+    const rows = [];
+    for (const group of groups) {
+        const { name } = group;
+        const anchorDate = group.dates.find((date) => {
+            const block = holidayCoveredDates(name, date);
+            return group.dates.every((day) => block.includes(day));
+        });
+        const covered = anchorDate
+            ? holidayCoveredDates(name, anchorDate)
+            : group.dates;
+        const dates = [...new Set([...covered, ...group.dates])]
+            .filter((date) => byDate.has(date))
+            .sort();
+        const anchor = { date: anchorDate || group.dates[0] };
+
+        // Consecutive days by the same call doctor form one run, so a block
+        // split by a viewer swap lists each doctor with their days.
+        const runs = [];
+        for (const date of dates) {
+            const doctor = byDate.get(date).callDoctor || '';
+            const last = runs[runs.length - 1];
+            if (last && last.doctor === doctor && addDaysISO(last.last, 1) === date) {
+                last.last = date;
+            } else {
+                runs.push({ doctor, first: date, last: date });
+            }
+        }
+        const doctors = [...new Set(runs.map((run) => run.doctor).filter(Boolean))];
+        const doctorLabel = runs.length === 1
+            ? (runs[0].doctor ? `Dr. ${runs[0].doctor}` : 'Unassigned')
+            : runs.map((run) => `${run.doctor ? `Dr. ${run.doctor}` : 'Unassigned'}`
+                + ` (${runDays(run)})`).join(' · ');
+
+        const firstDate = dates[0];
+        const lastDate = dates[dates.length - 1];
+        rows.push({
+            key: `${anchor.date}_${name}`,
+            name,
+            firstDate,
+            lastDate,
+            dateLabel: formatHolidayRange(firstDate, lastDate),
+            doctors,
+            doctorLabel,
+            isMine: !!doctorName && doctors.includes(doctorName),
+            isPast: !!today && lastDate < today,
+        });
+    }
+    return rows;
+}
