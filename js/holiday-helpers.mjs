@@ -50,11 +50,15 @@ export function holidayCoveredDates(name, dateISO) {
     return [dateISO];
 }
 
-/** "Fri, Dec 25" or "Fri, Dec 25 – Sun, Dec 27". */
-export function formatHolidayRange(firstISO, lastISO) {
+/**
+ * "Fri, Dec 25" or "Fri, Dec 25 – Sun, Dec 27"; with `withYear`, the year
+ * follows the last day ("Fri, Dec 31 – Sun, Jan 2, 2028").
+ */
+export function formatHolidayRange(firstISO, lastISO, { withYear = false } = {}) {
     const opts = { weekday: 'short', month: 'short', day: 'numeric' };
     const first = formatDay(firstISO, opts);
-    return firstISO === lastISO ? first : `${first} – ${formatDay(lastISO, opts)}`;
+    const range = firstISO === lastISO ? first : `${first} – ${formatDay(lastISO, opts)}`;
+    return withYear ? `${range}, ${lastISO.slice(0, 4)}` : range;
 }
 
 function runDays(run) {
@@ -75,6 +79,17 @@ const PLAN_ROWS = {
     'Christmas': ['Christmas Day', 0],
     "New Year's Day": ["New Year's Day", 0],
 };
+
+/**
+ * The holiday set in progress on `todayISO`: a year's set ends with the
+ * following New Year's Day block (Jan 1, or its Fri-Sun weekend), so on
+ * Jan 1-3, 2027 the current set is still 2026.
+ */
+export function currentHolidaySetYear(todayISO) {
+    const year = Number(String(todayISO).slice(0, 4));
+    const nyd = holidayCoveredDates("New Year's Day", `${year}-01-01`);
+    return todayISO <= nyd[nyd.length - 1] ? year - 1 : year;
+}
 
 /** Holiday set (history year) of a holiday dated `dateISO`. */
 export function holidaySetYear(name, dateISO) {
@@ -147,8 +162,16 @@ export function buildYearHolidaySections(entries, planDocs, {
         .sort(([a], [b]) => a - b)
         .map(([year, list]) => ({
             year,
-            rows: list.sort((a, b) => a.firstDate.localeCompare(b.firstDate)
-                || a.name.localeCompare(b.name)),
+            rows: list
+                .sort((a, b) => a.firstDate.localeCompare(b.firstDate)
+                    || a.name.localeCompare(b.name))
+                // New Year's Day sits under the previous year's heading:
+                // say which January it is.
+                .map((row) => (row.lastDate.slice(0, 4) === String(year) ? row : {
+                    ...row,
+                    dateLabel: formatHolidayRange(row.firstDate, row.lastDate,
+                        { withYear: true }),
+                })),
         }));
 }
 

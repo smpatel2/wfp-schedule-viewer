@@ -2087,11 +2087,14 @@ function app() {
             const meta = this.scheduleMeta;
             const hasLive = !!(meta && meta.startDate && meta.endDate);
             const today = this.mockMode ? '2026-07-01' : getClinicToday();
-            const year = Number(today.slice(0, 4));
-            const years = [year, year + 1];
             this.holidaysLoading = true;
             try {
-                const [entries, plan, { buildYearHolidaySections }] = await Promise.all([
+                const helpers = await import('./holiday-helpers.mjs?v=3');
+                // The set in progress, not the calendar year: on Jan 1-3 the
+                // New Year's Day block still belongs to last year's set.
+                const year = helpers.currentHolidaySetYear(today);
+                const years = [year, year + 1];
+                const [entries, plan] = await Promise.all([
                     hasLive
                         ? window.db.getScheduleRange(meta.startDate, meta.endDate)
                         : Promise.resolve([]),
@@ -2101,9 +2104,8 @@ function app() {
                         console.warn('[Holidays] Holiday plan unavailable:', e);
                         return [];
                     }),
-                    import('./holiday-helpers.mjs?v=2'),
                 ]);
-                this.holidaySections = buildYearHolidaySections(entries, plan, {
+                this.holidaySections = helpers.buildYearHolidaySections(entries, plan, {
                     years,
                     liveStart: hasLive ? meta.startDate : '',
                     liveEnd: hasLive ? meta.endDate : '',
