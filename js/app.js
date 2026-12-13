@@ -1206,6 +1206,10 @@ function app() {
                     scheduleSpan: {
                         type: 'multiMonth',
                         duration: { months: spanMonths },
+                        // Leave the boxes before the 1st and after the last
+                        // day blank, as multiMonthYear does; otherwise each
+                        // month repeats its neighbours' days and doctors.
+                        showNonCurrentDates: false,
                     },
                 },
                 initialView: 'scheduleSpan',
@@ -1232,6 +1236,8 @@ function app() {
 
                 // Inject precomputed cell HTML after mount
                 dayCellDidMount: function(arg) {
+                    // Never draw a neighbouring month's day inside a month.
+                    if (arg.isOther) return;
                     const d = arg.date;
                     const y = d.getFullYear();
                     const m = String(d.getMonth() + 1).padStart(2, '0');
