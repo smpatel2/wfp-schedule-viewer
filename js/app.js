@@ -75,6 +75,17 @@ function startOfMonth(dateISO) {
     return dateISO.substring(0, 8) + '01';
 }
 
+/**
+ * Months to draw: the current month through the published end date's month
+ * (inclusive), at least 1 and at most 24.
+ */
+function calendarSpanMonths(todayISO, endISO) {
+    if (!endISO) return 1;
+    const monthIndex = (iso) => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7));
+    const span = monthIndex(endISO) - monthIndex(todayISO) + 1;
+    return Math.min(Math.max(span, 1), 24);
+}
+
 /** Add n days to a Date and return a new Date. */
 function addDays(date, n) {
     const d = new Date(date);
@@ -1183,9 +1194,22 @@ function app() {
 
             const alpine = this;
 
+            // Show every month from the current one through the end of the
+            // published schedule. A fixed calendar-year view (multiMonthYear)
+            // never drew the next January onward, e.g. Jan-Jun 2027 after a
+            // December cross-year publish.
+            const spanMonths = calendarSpanMonths(
+                todayISO, this.scheduleMeta?.endDate);
+
             this.calendar = new FullCalendar.Calendar(document.getElementById('calendar-el'), {
-                initialView: 'multiMonthYear',
-                initialDate: todayISO,
+                views: {
+                    scheduleSpan: {
+                        type: 'multiMonth',
+                        duration: { months: spanMonths },
+                    },
+                },
+                initialView: 'scheduleSpan',
+                initialDate: startOfMonth(todayISO),
                 headerToolbar: false,
                 // Mock data is pinned to July 2026; align FullCalendar's
                 // "today" (ring, past-day fading, month hiding) with it.
@@ -1194,7 +1218,8 @@ function app() {
                 multiMonthMaxColumns: 1,
                 fixedWeekCount: false,
                 // Note: validRange is intentionally omitted — FullCalendar 6.1.15
-                // crashes with multiMonthYear + validRange on sub-year ranges.
+                // crashes with multiMonth + validRange on sub-year ranges; the
+                // view's duration bounds the months instead.
                 // Note: dayCellContent hook also crashes with multiMonthYear in 6.1.15.
                 // Using dayCellDidMount instead to inject precomputed HTML into cells.
 
