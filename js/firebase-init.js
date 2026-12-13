@@ -160,6 +160,39 @@ function generateMockSchedule() {
 }
 
 /**
+ * Mock holiday history on /holidays markers (same shape as production:
+ * shared/holiday_history.py). 2026 overlaps the mock live month (July 4th,
+ * shown from the schedule instead); 2027 is plan-only.
+ */
+function generateMockHolidayPlan() {
+    const names = MOCK_DOCTORS.map((d) => d.name);
+    const markers = {
+        2026: [['Memorial Day', '2026-05-25', ['Memorial Day']],
+               ['Independence Day', '2026-07-04', ['July 4th']],
+               ['Labor Day', '2026-09-07', ['Labor Day']],
+               ['Thanksgiving Day', '2026-11-26', ['Thanksgiving A', 'Thanksgiving B']],
+               ['Christmas Day', '2026-12-25', ['Christmas']],
+               ["New Year's Day", '2027-01-01', ["New Year's Day"]]],
+        2027: [['Memorial Day', '2027-05-31', ['Memorial Day']],
+               ['Independence Day', '2027-07-04', ['July 4th']],
+               ['Labor Day', '2027-09-06', ['Labor Day']],
+               ['Thanksgiving Day', '2027-11-25', ['Thanksgiving A', 'Thanksgiving B']],
+               ['Christmas Day', '2027-12-25', ['Christmas']],
+               ["New Year's Day", '2028-01-01', ["New Year's Day"]]],
+    };
+    const docs = [];
+    let i = 0;
+    for (const [year, list] of Object.entries(markers)) {
+        for (const [name, date, rows] of list) {
+            const assignments = {};
+            for (const row of rows) assignments[row] = names[i++ % names.length];
+            docs.push({ name, date, setYear: Number(year), assignments });
+        }
+    }
+    return docs;
+}
+
+/**
  * Opt-in mock fault injection for previewing network-failure paths, e.g.
  * ?mock=true&mockFail=doctors:2,roles:1 makes the first two getDoctors()
  * calls and the first isStaff()/isAdmin() call fail with a transient
@@ -523,6 +556,12 @@ function createMockDb() {
         async getScheduleRangeFromServer(startDate, endDate) {
             return this.getScheduleRange(startDate, endDate);
         },
+
+        async getHolidayPlan(setYears) {
+            const wanted = new Set((setYears || []).map(Number));
+            return generateMockHolidayPlan()
+                .filter((doc) => wanted.has(doc.setYear));
+        },
     };
 }
 
@@ -878,6 +917,18 @@ function createFirestoreDb(db, auth) {
             );
             const snap = await getDocsFromServer(q);
             return decorateWithBackups(snap.docs.map(d => d.data()));
+        },
+
+        // Holiday history/plan on the /holidays markers (written only by the
+        // Admin SDK tools; authenticated read under the existing rules).
+        async getHolidayPlan(setYears) {
+            const years = (setYears || []).map(Number).filter(Number.isFinite);
+            if (!years.length) return [];
+            const { collection, getDocs, query, where } = await fs();
+            const q = query(collection(db, 'holidays'),
+                where('setYear', 'in', years));
+            const snap = await getDocs(q);
+            return snap.docs.map(d => d.data());
         },
         onBackupMetaChange(callback) {
             let unsubscribe = null;

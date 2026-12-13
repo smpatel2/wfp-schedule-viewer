@@ -241,6 +241,7 @@ function app() {
         holidaysLoading: false,
         holidaysError: '',
         holidayRows: [],
+        holidaySections: [],
 
         // --- Shared Promise Modal (disambiguation + edit warnings) ---
         modalVisible: false,
@@ -317,6 +318,7 @@ function app() {
                     alpine.changesExporting = false;
                     alpine.holidaysModalVisible = false;
                     alpine.holidayRows = [];
+                    alpine.holidaySections = [];
                     document.body.classList.remove('edit-mode');
                     sessionStorage.removeItem('schedule_viewer_doctor');
                     return;
@@ -2073,27 +2075,42 @@ function app() {
             this.holidaysModalVisible = false;
         },
 
-        // The calendar only hydrates from the 1st of the current month, so
-        // the modal reads the WHOLE live period itself (usually served from
-        // the Firestore cache) and expands each labeled holiday date into the
-        // days its doctor covers (js/holiday-helpers.mjs).
+        // This year's and next year's holidays. The calendar only hydrates
+        // from the 1st of the current month, so the modal reads the WHOLE
+        // live period itself (usually served from the Firestore cache) and
+        // expands each labeled holiday date into the days its doctor covers;
+        // holidays outside the published schedule come from the holiday
+        // history on /holidays, marked Planned when still ahead
+        // (js/holiday-helpers.mjs). Display only: nothing here is editable.
         async loadHolidayRows() {
             this.holidaysError = '';
             const meta = this.scheduleMeta;
-            if (!meta || !meta.startDate || !meta.endDate) {
-                this.holidayRows = [];
-                return;
-            }
+            const hasLive = !!(meta && meta.startDate && meta.endDate);
+            const today = this.mockMode ? '2026-07-01' : getClinicToday();
+            const year = Number(today.slice(0, 4));
+            const years = [year, year + 1];
             this.holidaysLoading = true;
             try {
-                const [entries, { buildHolidayRows }] = await Promise.all([
-                    window.db.getScheduleRange(meta.startDate, meta.endDate),
-                    import('./holiday-helpers.mjs?v=1'),
+                const [entries, plan, { buildYearHolidaySections }] = await Promise.all([
+                    hasLive
+                        ? window.db.getScheduleRange(meta.startDate, meta.endDate)
+                        : Promise.resolve([]),
+                    // The plan is a bonus: without it the published
+                    // holidays still show.
+                    window.db.getHolidayPlan(years).catch((e) => {
+                        console.warn('[Holidays] Holiday plan unavailable:', e);
+                        return [];
+                    }),
+                    import('./holiday-helpers.mjs?v=2'),
                 ]);
-                this.holidayRows = buildHolidayRows(entries, {
-                    today: this.mockMode ? '2026-07-01' : getClinicToday(),
+                this.holidaySections = buildYearHolidaySections(entries, plan, {
+                    years,
+                    liveStart: hasLive ? meta.startDate : '',
+                    liveEnd: hasLive ? meta.endDate : '',
+                    today,
                     doctorName: this.doctorName,
                 });
+                this.holidayRows = this.holidaySections.flatMap((s) => s.rows);
             } catch (e) {
                 console.error('[Holidays] Failed to load holidays:', e);
                 this.holidaysError = 'Could not load holidays. '

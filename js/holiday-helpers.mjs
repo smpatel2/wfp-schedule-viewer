@@ -63,6 +63,95 @@ function runDays(run) {
     return run.first === run.last ? first : `${first}–${formatDay(run.last, opts)}`;
 }
 
+// Holiday-history row names (the /holidays `assignments` keys) -> the
+// published schedule's labels, plus the day offset from the marker date.
+// Thanksgiving A and B share the Thanksgiving Day marker; B is Saturday.
+const PLAN_ROWS = {
+    'Memorial Day': ['Memorial Day', 0],
+    'July 4th': ['Independence Day', 0],
+    'Labor Day': ['Labor Day', 0],
+    'Thanksgiving A': ['Thanksgiving A', 0],
+    'Thanksgiving B': ['Thanksgiving B', 2],
+    'Christmas': ['Christmas Day', 0],
+    "New Year's Day": ["New Year's Day", 0],
+};
+
+/** Holiday set (history year) of a holiday dated `dateISO`. */
+export function holidaySetYear(name, dateISO) {
+    const year = Number(String(dateISO).slice(0, 4));
+    return String(name).includes("New Year's Day") ? year - 1 : year;
+}
+
+/**
+ * Whole-year Holidays list: the published schedule where it covers a
+ * holiday (so viewer swaps show), the holiday history everywhere else.
+ *
+ * @param {Array<object>} entries Schedule docs for the whole live period.
+ * @param {Array<object>} planDocs /holidays docs with setYear + assignments
+ *     ({name, date, setYear, assignments: {"Christmas": "Mackey", ...}}).
+ * @param {{years: number[], liveStart?: string, liveEnd?: string,
+ *     today?: string, doctorName?: string}} options
+ * @returns {Array<{year: number, rows: Array<object>}>} one section per year
+ *     that has any holiday; rows add `isPlanned` (after the published
+ *     schedule, from the holiday plan only).
+ */
+export function buildYearHolidaySections(entries, planDocs, {
+    years = [], liveStart = '', liveEnd = '', today = '', doctorName = '',
+} = {}) {
+    const wanted = new Set(years.map(Number));
+    const rows = buildHolidayRows(entries, { today, doctorName })
+        .map((row) => ({
+            ...row,
+            setYear: holidaySetYear(row.name, row.key.slice(0, 10)),
+            isPlanned: false,
+        }));
+    const inLive = (date) => !!liveStart && !!liveEnd
+        && date >= liveStart && date <= liveEnd;
+
+    for (const doc of Array.isArray(planDocs) ? planDocs : []) {
+        if (!doc || typeof doc.date !== 'string' || !doc.assignments) continue;
+        for (const [rowName, rawDoctor] of Object.entries(doc.assignments)) {
+            const spec = PLAN_ROWS[rowName];
+            const doctor = String(rawDoctor || '').trim();
+            if (!spec || !doctor) continue;
+            const [name, offset] = spec;
+            const anchor = addDaysISO(doc.date, offset);
+            const covered = holidayCoveredDates(name, anchor);
+            // The published schedule is authoritative wherever it reaches.
+            if (covered.some(inLive)) continue;
+            const firstDate = covered[0];
+            const lastDate = covered[covered.length - 1];
+            rows.push({
+                key: `${anchor}_${name}`,
+                name,
+                firstDate,
+                lastDate,
+                dateLabel: formatHolidayRange(firstDate, lastDate),
+                doctors: [doctor],
+                doctorLabel: `Dr. ${doctor}`,
+                isMine: !!doctorName && doctor === doctorName,
+                isPast: !!today && lastDate < today,
+                isPlanned: !!liveEnd ? firstDate > liveEnd : !(today && lastDate < today),
+                setYear: Number(doc.setYear) || holidaySetYear(name, anchor),
+            });
+        }
+    }
+
+    const sections = new Map();
+    for (const row of rows) {
+        if (wanted.size && !wanted.has(row.setYear)) continue;
+        if (!sections.has(row.setYear)) sections.set(row.setYear, []);
+        sections.get(row.setYear).push(row);
+    }
+    return [...sections.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([year, list]) => ({
+            year,
+            rows: list.sort((a, b) => a.firstDate.localeCompare(b.firstDate)
+                || a.name.localeCompare(b.name)),
+        }));
+}
+
 /**
  * One modal row per holiday in the published period.
  *

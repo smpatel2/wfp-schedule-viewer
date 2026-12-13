@@ -1521,6 +1521,38 @@ body.edit-mode .fc-daygrid-day {
     text-align: right;   /* a block split by a swap wraps: "Dr. A (Fri–Sat) · Dr. B (Sun)" */
 }
 
+.holidays-year + .holidays-year {
+    margin-top: 0.75rem;
+}
+
+.holidays-year-heading {
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    padding: 0.5rem 0.75rem 0.25rem;
+    border-bottom: 2px solid var(--oxford-10);
+}
+
+.holiday-planned-tag {
+    display: inline-block;
+    margin-left: 0.375rem;
+    padding: 0.0625rem 0.4375rem;
+    border: 1px solid var(--sky);
+    border-radius: 999px;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    color: var(--sky);
+    vertical-align: middle;
+}
+
+.holidays-footnote {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    padding: 0.625rem 0.75rem 0;
+}
+
 .holidays-empty {
     font-size: 0.875rem;
     color: var(--text-muted);
